@@ -200,7 +200,7 @@ public class FeatureStoreClient {
                     }
                 }
                 return new LLMConfig(config.getLLMConfigId(), name, config.getModel(), config.getModelType(),
-                        config.getBatchSize(), instanceId, address, datasource.getToken(), signature);
+                        instanceId, address, datasource.getToken(), signature);
             }
             Long totalCount = body.getTotalCount();
             if (totalCount == null ? configs.size() < pageSize : (long) page * pageSize >= totalCount) {

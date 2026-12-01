@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
@@ -32,11 +33,13 @@ public class LLMConfigTest {
     private volatile String authorization;
     private volatile String auth;
     private final List<String> inputs = new CopyOnWriteArrayList<>();
+    private final AtomicInteger embeddingRequests = new AtomicInteger();
 
     @Before
     public void startServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
+            embeddingRequests.incrementAndGet();
             requestPath = exchange.getRequestURI().getPath();
             requestMethod = exchange.getRequestMethod();
             authorization = exchange.getRequestHeaders().getFirst("Authorization");
@@ -52,7 +55,7 @@ public class LLMConfigTest {
         });
         server.start();
         config = new LLMConfig("42", "text_embedding_demo", "text-embedding-v4",
-                "TEXT_EMBEDDING", 1, "fs-test", "http://127.0.0.1:" + server.getAddress().getPort(),
+                "TEXT_EMBEDDING", "fs-test", "http://127.0.0.1:" + server.getAddress().getPort(),
                 "test-token", "test-signature");
     }
 
@@ -64,7 +67,7 @@ public class LLMConfigTest {
     }
 
     @Test
-    public void usesRegisteredIdAndCredentialsOverTheAdvertisedPublicProtocol() throws Exception {
+    public void sendsAllTextsInOneRequestOverTheAdvertisedPublicProtocol() throws Exception {
         String instancePath = "/api/v1/instances/fs-test";
         String host = "127.0.0.1:" + server.getAddress().getPort();
         serveJson("/api/v1/instances", "{\"Instances\":[{\"InstanceId\":\"fs-test\"}]}");
@@ -81,7 +84,7 @@ public class LLMConfigTest {
         serveJson(instancePath + "/datasources/7", datasource.toString());
 
         status = 200;
-        response = "{\"code\":\"OK\",\"data\":{\"embeddings\":[[0.25,-0.5]]}}";
+        response = "{\"code\":\"OK\",\"data\":{\"embeddings\":[[0.25,-0.5],[0.5,0.75]]}}";
         Configuration configuration = new Configuration("cn-beijing", "test-access-id", "test-access-key", "");
         configuration.setDomain(host);
         configuration.getConfig().setProtocol("http");
@@ -90,17 +93,18 @@ public class LLMConfigTest {
         FeatureStoreClient client = FeatureStoreClient.forLLMConfigs(new ApiClient(configuration), true);
         List<List<Float>> result;
         try {
-            result = client.getLLMConfig("text_embedding_demo").createTextEmbeddings(Collections.singletonList("文本"));
+            result = client.getLLMConfig("text_embedding_demo").createTextEmbeddings(Arrays.asList("第一条", "第二条"));
         } finally {
             client.close();
         }
 
+        assertEquals(1, embeddingRequests.get());
         assertEquals("POST", requestMethod);
         assertEquals("/api/v1/llm_configs/fs-test/42/text_embeddings", requestPath);
         assertEquals("test-token", authorization);
         assertEquals("dGVzdC11c2VyOnRlc3QtcGFzc3dvcmQ=", auth);
-        assertEquals(Collections.singletonList("文本"), inputs);
-        assertEquals(Collections.singletonList(Arrays.asList(0.25f, -0.5f)), result);
+        assertEquals(Arrays.asList("第一条", "第二条"), inputs);
+        assertEquals(Arrays.asList(Arrays.asList(0.25f, -0.5f), Arrays.asList(0.5f, 0.75f)), result);
     }
 
     private void serveJson(String path, String json) {
@@ -123,16 +127,6 @@ public class LLMConfigTest {
         } catch (IOException e) {
             assertEquals("FeatureDB returned an unexpected number of embeddings", e.getMessage());
         }
-    }
-
-    @Test
-    public void splitsInputAtTheRegisteredBatchSize() throws IOException {
-        status = 200;
-        response = "{\"code\":\"OK\",\"data\":{\"embeddings\":[[0.25]]}}";
-        List<List<Float>> result = config.createTextEmbeddings(Arrays.asList("第一条", "第二条"));
-
-        assertEquals(Arrays.asList("第一条", "第二条"), inputs);
-        assertEquals(Arrays.asList(Collections.singletonList(0.25f), Collections.singletonList(0.25f)), result);
     }
 
     @Test

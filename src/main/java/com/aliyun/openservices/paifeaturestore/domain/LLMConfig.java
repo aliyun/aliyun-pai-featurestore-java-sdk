@@ -36,12 +36,11 @@ public final class LLMConfig {
     private final String name;
     private final String model;
     private final String modelType;
-    private final Integer batchSize;
     private final HttpUrl textEmbeddingsUrl;
     private final String token;
     private final String signature;
 
-    public LLMConfig(String llmConfigId, String name, String model, String modelType, Integer batchSize,
+    public LLMConfig(String llmConfigId, String name, String model, String modelType,
                      String instanceId, String address, String token, String signature) {
         HttpUrl baseUrl = address == null ? null : HttpUrl.parse(address);
         if (baseUrl == null || token == null || token.isEmpty() || "null".equals(token)) {
@@ -57,7 +56,6 @@ public final class LLMConfig {
         this.name = name;
         this.model = model;
         this.modelType = modelType;
-        this.batchSize = batchSize;
         this.textEmbeddingsUrl = baseUrl.newBuilder()
                 .addPathSegments("api/v1/llm_configs")
                 .addPathSegment(instanceId)
@@ -84,7 +82,7 @@ public final class LLMConfig {
         return modelType;
     }
 
-    /** Returns one vector per input text, in input order. */
+    /** Sends all input texts in one request and returns their vectors in input order. */
     public List<List<Float>> createTextEmbeddings(List<String> input) throws IOException {
         if (!"TEXT_EMBEDDING".equals(modelType)) {
             throw new IllegalStateException("LLM configuration " + name + " must be of type TEXT_EMBEDDING");
@@ -97,19 +95,7 @@ public final class LLMConfig {
         if (index >= 0) {
             throw new IllegalArgumentException("Input text at index " + index + " is null");
         }
-        if (batchSize == null || batchSize <= 0 || texts.size() <= batchSize) {
-            return requestEmbeddings(texts);
-        }
-        List<List<Float>> embeddings = new ArrayList<>(texts.size());
-        for (int start = 0; start < texts.size(); ) {
-            int end = start + Math.min(batchSize, texts.size() - start);
-            embeddings.addAll(requestEmbeddings(texts.subList(start, end)));
-            start = end;
-        }
-        return embeddings;
-    }
 
-    private List<List<Float>> requestEmbeddings(List<String> texts) throws IOException {
         String json = GSON.toJson(Collections.singletonMap("input", texts));
         Request request = new Request.Builder()
                 .url(textEmbeddingsUrl)
