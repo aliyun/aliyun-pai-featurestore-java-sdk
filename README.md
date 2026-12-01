@@ -8,7 +8,7 @@
 <dependency>
   <groupId>com.aliyun.openservices.aiservice</groupId>
   <artifactId>paifeaturestore-sdk</artifactId>
-  <version>1.2.8</version>
+  <version>1.3.1</version>
 </dependency>
 ```
 ## 使用方式
@@ -215,6 +215,11 @@ FeatureResult featureResult3 = model.getOnlineFeaturesWithEntity(m3,"user");
 
 
 ## 版本说明
+### 1.3.1 (2026-12-01)
+* 支持通过已注册的 LLM 配置生成文本 Embedding，支持批量输入及返回向量维度校验
+* 优化 FeatureDB VPC 地址探测的超时、取消及连接资源释放处理
+* 优化 BINARY 字段读取性能，未选中字段不再分配和复制二进制数据，并增加长度校验
+
 ### 1.2.9 (2026-09-15)
 * 支持 BINARY 数据类型（fs type），仅用于 batch 特征视图，从 FeatureDB 读取时返回原始二进制数据
 * 修复错误路径下特征结果集未初始化导致的空指针问题
