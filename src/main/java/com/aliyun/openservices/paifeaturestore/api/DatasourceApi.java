@@ -89,6 +89,9 @@ public class DatasourceApi {
         listDatasourcesRequest.setWorkspaceId(workspaceId);
         ListDatasourcesResponse listDatasourcesResponse =  apiClient.getClient().listDatasources(apiClient.getInstanceId(), listDatasourcesRequest);
 
+        if (listDatasourcesResponse.getBody().getDatasources() == null) {
+            return null;
+        }
         for (ListDatasourcesResponseBody.ListDatasourcesResponseBodyDatasources body : listDatasourcesResponse.getBody().getDatasources()){
             return this.getDatasourceById(Integer.valueOf(body.getDatasourceId()));
         }

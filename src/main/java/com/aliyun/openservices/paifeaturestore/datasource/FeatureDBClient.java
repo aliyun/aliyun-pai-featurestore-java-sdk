@@ -27,7 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -166,22 +166,32 @@ public class FeatureDBClient {
                 .get()
                 .build();
 
+        if (httpclient == null) {
+            return false;
+        }
+        // A probe that finishes after the deadline must release its socket instead of pooling it.
+        OkHttpClient probeClient = httpclient.newBuilder()
+                .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS))
+                .build();
+        Call call = probeClient.newCall(request);
+        CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> {
+            try (Response response = call.execute()) {
+                return response.isSuccessful();
+            } catch (IOException e) {
+                return false;
+            }
+        });
         try {
-            CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> {
-                try {
-                    Response response = httpclient.newCall(request).execute();
-                    boolean successful = response.isSuccessful();
-                    response.close();
-                    return successful;
-                } catch (IOException e) {
-                    return false;
-                }
-            });
             return future.get(500, TimeUnit.MILLISECONDS);
-        }catch (TimeoutException  te){
+        } catch (TimeoutException e) {
+            call.cancel();
             log.error("VPC address check timeout: " + url);
             return false;
-        }catch (Exception e) {
+        } catch (InterruptedException e) {
+            call.cancel();
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException e) {
             log.error("VPC address check timeout or failed: " + url);
             return false;
         }
