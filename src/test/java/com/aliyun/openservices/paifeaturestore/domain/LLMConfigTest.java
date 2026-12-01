@@ -1,5 +1,9 @@
 package com.aliyun.openservices.paifeaturestore.domain;
 
+import com.aliyun.openservices.paifeaturestore.FeatureStoreClient;
+import com.aliyun.openservices.paifeaturestore.api.ApiClient;
+import com.aliyun.openservices.paifeaturestore.api.Configuration;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
@@ -49,7 +53,7 @@ public class LLMConfigTest {
         server.start();
         config = new LLMConfig("42", "text_embedding_demo", "text-embedding-v4",
                 "TEXT_EMBEDDING", 1, "fs-test", "http://127.0.0.1:" + server.getAddress().getPort(),
-                "test-token", "test-signature", false);
+                "test-token", "test-signature");
     }
 
     @After
@@ -60,17 +64,53 @@ public class LLMConfigTest {
     }
 
     @Test
-    public void usesRegisteredIdAndFeatureDBCredentials() throws IOException {
+    public void usesRegisteredIdAndCredentialsOverTheAdvertisedPublicProtocol() throws Exception {
+        String instancePath = "/api/v1/instances/fs-test";
+        String host = "127.0.0.1:" + server.getAddress().getPort();
+        serveJson("/api/v1/instances", "{\"Instances\":[{\"InstanceId\":\"fs-test\"}]}");
+        serveJson(instancePath + "/llmconfigs", "{\"LLMConfigs\":[{\"LLMConfigId\":\"42\","
+                + "\"Name\":\"text_embedding_demo\",\"Model\":\"text-embedding-v4\","
+                + "\"ModelType\":\"TEXT_EMBEDDING\",\"WorkspaceId\":\"ws-test\",\"BatchSize\":1}]}");
+        serveJson(instancePath + "/datasources", "{\"Datasources\":[{\"DatasourceId\":\"7\"}]}");
+        JsonObject settings = new JsonObject();
+        settings.addProperty("fdb_public_address", "http://" + host);
+        settings.addProperty("token", "test-token");
+        JsonObject datasource = new JsonObject();
+        datasource.addProperty("Type", "FeatureDB");
+        datasource.addProperty("Config", settings.toString());
+        serveJson(instancePath + "/datasources/7", datasource.toString());
+
         status = 200;
         response = "{\"code\":\"OK\",\"data\":{\"embeddings\":[[0.25,-0.5]]}}";
-        List<List<Float>> result = config.createTextEmbeddings(Collections.singletonList("文本"));
+        Configuration configuration = new Configuration("cn-beijing", "test-access-id", "test-access-key", "");
+        configuration.setDomain(host);
+        configuration.getConfig().setProtocol("http");
+        configuration.setUsername("test-user");
+        configuration.setPassword("test-password");
+        FeatureStoreClient client = FeatureStoreClient.forLLMConfigs(new ApiClient(configuration), true);
+        List<List<Float>> result;
+        try {
+            result = client.getLLMConfig("text_embedding_demo").createTextEmbeddings(Collections.singletonList("文本"));
+        } finally {
+            client.close();
+        }
 
         assertEquals("POST", requestMethod);
         assertEquals("/api/v1/llm_configs/fs-test/42/text_embeddings", requestPath);
         assertEquals("test-token", authorization);
-        assertEquals("test-signature", auth);
+        assertEquals("dGVzdC11c2VyOnRlc3QtcGFzc3dvcmQ=", auth);
         assertEquals(Collections.singletonList("文本"), inputs);
         assertEquals(Collections.singletonList(Arrays.asList(0.25f, -0.5f)), result);
+    }
+
+    private void serveJson(String path, String json) {
+        server.createContext(path, exchange -> {
+            byte[] body = json.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
     }
 
     @Test

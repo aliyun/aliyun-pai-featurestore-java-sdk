@@ -42,7 +42,7 @@ public final class LLMConfig {
     private final String signature;
 
     public LLMConfig(String llmConfigId, String name, String model, String modelType, Integer batchSize,
-                     String instanceId, String address, String token, String signature, boolean usePublicAddress) {
+                     String instanceId, String address, String token, String signature) {
         HttpUrl baseUrl = address == null ? null : HttpUrl.parse(address);
         if (baseUrl == null || token == null || token.isEmpty() || "null".equals(token)) {
             throw new IllegalStateException("FeatureDB endpoint or token is missing for LLM configuration " + name);
@@ -52,10 +52,6 @@ public final class LLMConfig {
         }
         if (signature == null || signature.isEmpty()) {
             throw new IllegalStateException("FeatureDB credentials are required for LLM configuration " + name);
-        }
-        // Public datasource metadata can advertise HTTP. Use TLS for the authenticated request.
-        if (usePublicAddress) {
-            baseUrl = baseUrl.newBuilder().scheme("https").build();
         }
         this.llmConfigId = llmConfigId;
         this.name = name;
