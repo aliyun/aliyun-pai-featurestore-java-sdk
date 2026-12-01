@@ -614,6 +614,21 @@ public class FeatureViewFeatureDBDao extends AbstractFeatureViewDao {
                                 }
                                 break;
 
+                            case FS_BINARY:
+                                // Binary uses the same wire layout as string: a uint32 length prefix followed by raw bytes.
+                                int lenBinary = byteBuffer.getInt();
+                                if (lenBinary < 0 || lenBinary > byteBuffer.remaining()) {
+                                    throw new IllegalArgumentException("invalid binary length: " + lenBinary);
+                                }
+                                if (selectFieldSet.contains(featureName)) {
+                                    byte[] binaryValue = new byte[lenBinary];
+                                    byteBuffer.get(binaryValue, 0, lenBinary);
+                                    featureMap.put(featureName, binaryValue);
+                                } else {
+                                    byteBuffer.position(byteBuffer.position() + lenBinary);
+                                }
+                                break;
+
                             default:
                                 int len = byteBuffer.getInt();
                                 byte[] bytes = new byte[len];
