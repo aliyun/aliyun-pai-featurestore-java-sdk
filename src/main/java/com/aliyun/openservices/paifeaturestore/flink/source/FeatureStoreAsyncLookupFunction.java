@@ -7,7 +7,7 @@ import com.aliyun.openservices.paifeaturestore.domain.FeatureResult;
 import com.aliyun.openservices.paifeaturestore.domain.FeatureView;
 import com.aliyun.openservices.paifeaturestore.domain.Project;
 import com.aliyun.tea.utils.StringUtils;
-import com.github.benmanes.caffeine.cache.AsyncLoadingCache;
+import com.github.benmanes.caffeine.cache.AsyncCache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.java.typeutils.ResultTypeQueryable;
@@ -67,7 +67,8 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
     private transient FeatureStoreClient featureStoreClient;
 
     private transient FeatureView featureView;
-    private transient AsyncLoadingCache<String, RowData> cache; // 使用 transient 声明缓存
+    transient AsyncCache<String, RowData> cache; // Package-private for cache failure tests.
+    private transient LookupMetricsLogger metricsLogger;
 
     protected InternalTypeInfo rowTypeInfo;
 
@@ -115,7 +116,7 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
         this.rowTypeInfo = InternalTypeInfo.of(tableSchema.toRowDataType().getLogicalType());
     }
 
-    private void initializeFeatureView() {
+    void initializeFeatureView() {
         if (this.featureStoreClient == null || this.featureView == null) {
             Configuration configuration = new Configuration(regionId, accessId, accessKey, project);
             if (!StringUtils.isEmpty(host)) {
@@ -147,110 +148,147 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
     public void open(org.apache.flink.configuration.Configuration parameters) throws Exception {
         super.open(parameters);
         this.initializeFeatureView();
-        // 初始化缓存
+        int subtask;
+        try {
+            subtask = getRuntimeContext().getIndexOfThisSubtask();
+        } catch (IllegalStateException e) {
+            // Standalone unit tests do not initialize the Flink runtime context.
+            subtask = -1;
+        }
+        this.metricsLogger = createMetricsLogger(subtask);
         this.cache = Caffeine.newBuilder()
-                .maximumSize(cacheSize) // 设置缓存最大条目数
-                .expireAfterWrite(cacheTime, TimeUnit.SECONDS) // 设置写入后多久过期
-                .buildAsync((key, executor) ->
-                        // 异步加载逻辑：当缓存未命中时，此方法被调用
-                        CompletableFuture.supplyAsync(() -> lookupFromFeatureStore(key), executor)
-                );
+                .maximumSize(cacheSize)
+                .expireAfterWrite(cacheTime, TimeUnit.SECONDS)
+                .buildAsync();
     }
+
+    LookupMetricsLogger createMetricsLogger(int subtask) {
+        return new LookupMetricsLogger(featureViewName, subtask);
+    }
+
+    @Override
+    public void close() throws Exception {
+        try {
+            if (metricsLogger != null) {
+                metricsLogger.shutdown();
+            }
+        } finally {
+            super.close();
+        }
+    }
+    FeatureResult getOnlineFeatures(String joinId) throws Exception {
+        return featureView.getOnlineFeatures(new String[]{joinId});
+    }
+
+    String getEntityJoinId() {
+        return featureView.getFeatureEntity().getFeatureEntity().getFeatureEntityJoinid();
+    }
+
     /**
      * 从 Feature Store 查询数据的核心逻辑 (被缓存加载器调用)
      * @param joinId 查询的主键
      * @return 查询到的 RowData，如果未找到则返回 null
      */
-    private RowData lookupFromFeatureStore(String joinId) {
+    private RowData lookupFromFeatureStore(String joinId, LookupLoadMetrics load) {
         LOG.debug("Cache miss, looking up from FeatureStore for joinId: {}", joinId);
+        load.queueWaitNs = System.nanoTime() - load.submitNs;
         try {
-            FeatureResult featureResult = featureView.getOnlineFeatures(new String[]{joinId});
+            FeatureResult featureResult;
+            long fetchStartNs = System.nanoTime();
+            try {
+                featureResult = getOnlineFeatures(joinId);
+            } finally {
+                load.fetchNs = System.nanoTime() - fetchStartNs;
+            }
 
             if (featureResult != null && featureResult.getFeatureData().size() > 0) {
-                featureResult.next();
-                GenericRowData resultRow = new GenericRowData(fieldNames.size());
-                for (int i = 0; i < fieldNames.size(); i++) {
-                    String fieldName = fieldNames.get(i);
-                    if (fieldName.equals(this.primaryKeyColumn)) { // primary key
-                        String entityJoinId = featureView.getFeatureEntity().getFeatureEntity().getFeatureEntityJoinid();
-                        switch (featureResult.getType(entityJoinId)) {
-                            case FS_INT64:
-                                resultRow.setField(i, featureResult.getLong(entityJoinId));
-                                break;
-                            case FS_STRING:
-                                resultRow.setField(i, StringData.fromString(featureResult.getString(entityJoinId)));
-                                break;
-                            case FS_INT32:
-                                resultRow.setField(i, featureResult.getInt(entityJoinId));
-                                break;
-                            default:
-                                LOG.error("joinId:{},primary key type not support: {}", joinId, featureResult.getType(entityJoinId));
-                                break;
-                        }
-                    } else {
-                        if (featureResult.isNull(fieldName)) {
-                            resultRow.setField(i, null);
+                long convertStartNs = System.nanoTime();
+                try {
+                    featureResult.next();
+                    GenericRowData resultRow = new GenericRowData(fieldNames.size());
+                    for (int i = 0; i < fieldNames.size(); i++) {
+                        String fieldName = fieldNames.get(i);
+                        if (fieldName.equals(this.primaryKeyColumn)) { // primary key
+                            String entityJoinId = getEntityJoinId();
+                            switch (featureResult.getType(entityJoinId)) {
+                                case FS_INT64:
+                                    resultRow.setField(i, featureResult.getLong(entityJoinId));
+                                    break;
+                                case FS_STRING:
+                                    resultRow.setField(i, StringData.fromString(featureResult.getString(entityJoinId)));
+                                    break;
+                                case FS_INT32:
+                                    resultRow.setField(i, featureResult.getInt(entityJoinId));
+                                    break;
+                                default:
+                                    LOG.error("joinId:{},primary key type not support: {}", joinId, featureResult.getType(entityJoinId));
+                                    break;
+                            }
                         } else {
-                            if (this.fieldTypes.get(i) instanceof CharType || this.fieldTypes.get(i) instanceof VarCharType) {
-                                resultRow.setField(i, StringData.fromString(featureResult.getString(fieldName)));
-                            } else if (this.fieldTypes.get(i) instanceof BigIntType) {
-                                resultRow.setField(i, featureResult.getLong(fieldName));
-                            } else if (this.fieldTypes.get(i) instanceof IntType) {
-                                resultRow.setField(i, featureResult.getInt(fieldName));
-                            } else if (this.fieldTypes.get(i) instanceof FloatType) {
-                                resultRow.setField(i, featureResult.getFloat(fieldName));
-                            } else if (this.fieldTypes.get(i) instanceof DoubleType) {
-                                resultRow.setField(i, featureResult.getDouble(fieldName));
-                            } else if (this.fieldTypes.get(i) instanceof BooleanType) {
-                                resultRow.setField(i, featureResult.getBoolean(fieldName));
-                            } else if (this.fieldTypes.get(i) instanceof ArrayType) {
-                                LogicalType fieldType = this.fieldTypes.get(i);
-                                Object arrayObject = featureResult.getObject(fieldName);
-                                if (arrayObject instanceof java.util.List) {
-                                    java.util.List<?> list = (java.util.List<?>) arrayObject;
-                                    LogicalType elementType = ((ArrayType) fieldType).getElementType();
-                                    if (elementType instanceof VarCharType || elementType instanceof CharType) {
-                                        Object[] stringDataArray = list.stream()
-                                                .map(obj -> StringData.fromString(obj.toString()))
-                                                .toArray();
-                                        resultRow.setField(i, new GenericArrayData(stringDataArray));
-                                    } else {
-                                        // 对于其他元素类型（如INT, BIGINT等），可以直接 toArray()
-                                        // 因为它们的Java包装类型 (Integer, Long) 可以被 Flink 内部正确处理
-                                        resultRow.setField(i, new GenericArrayData(list.toArray()));
-                                    }
-
-                                } else if (arrayObject.getClass().isArray()) {
-                                    // 如果返回的是原生数组 Object[]
-                                    resultRow.setField(i, new GenericArrayData((Object[]) arrayObject));
-                                } else {
-                                    // 处理未预期的类型
-                                    throw new IllegalArgumentException("Unsupported type for ArrayData conversion: " + arrayObject.getClass().getName());
-                                }
+                            if (featureResult.isNull(fieldName)) {
+                                resultRow.setField(i, null);
                             } else {
-                                LOG.debug("joinId:{},field: {}, type:{}, " , joinId, fieldName, this.fieldTypes.get(i));
-                                resultRow.setField(i, featureResult.getObject(fieldName));
+                                if (this.fieldTypes.get(i) instanceof CharType || this.fieldTypes.get(i) instanceof VarCharType) {
+                                    resultRow.setField(i, StringData.fromString(featureResult.getString(fieldName)));
+                                } else if (this.fieldTypes.get(i) instanceof BigIntType) {
+                                    resultRow.setField(i, featureResult.getLong(fieldName));
+                                } else if (this.fieldTypes.get(i) instanceof IntType) {
+                                    resultRow.setField(i, featureResult.getInt(fieldName));
+                                } else if (this.fieldTypes.get(i) instanceof FloatType) {
+                                    resultRow.setField(i, featureResult.getFloat(fieldName));
+                                } else if (this.fieldTypes.get(i) instanceof DoubleType) {
+                                    resultRow.setField(i, featureResult.getDouble(fieldName));
+                                } else if (this.fieldTypes.get(i) instanceof BooleanType) {
+                                    resultRow.setField(i, featureResult.getBoolean(fieldName));
+                                } else if (this.fieldTypes.get(i) instanceof ArrayType) {
+                                    LogicalType fieldType = this.fieldTypes.get(i);
+                                    Object arrayObject = featureResult.getObject(fieldName);
+                                    if (arrayObject instanceof java.util.List) {
+                                        java.util.List<?> list = (java.util.List<?>) arrayObject;
+                                        LogicalType elementType = ((ArrayType) fieldType).getElementType();
+                                        if (elementType instanceof VarCharType || elementType instanceof CharType) {
+                                            Object[] stringDataArray = list.stream()
+                                                    .map(obj -> StringData.fromString(obj.toString()))
+                                                    .toArray();
+                                            resultRow.setField(i, new GenericArrayData(stringDataArray));
+                                        } else {
+                                            // 对于其他元素类型（如INT, BIGINT等），可以直接 toArray()
+                                            // 因为它们的Java包装类型 (Integer, Long) 可以被 Flink 内部正确处理
+                                            resultRow.setField(i, new GenericArrayData(list.toArray()));
+                                        }
+
+                                    } else if (arrayObject.getClass().isArray()) {
+                                        // 如果返回的是原生数组 Object[]
+                                        resultRow.setField(i, new GenericArrayData((Object[]) arrayObject));
+                                    } else {
+                                        // 处理未预期的类型
+                                        throw new IllegalArgumentException("Unsupported type for ArrayData conversion: " + arrayObject.getClass().getName());
+                                    }
+                                } else {
+                                    LOG.debug("joinId:{},field: {}, type:{}, " , joinId, fieldName, this.fieldTypes.get(i));
+                                    resultRow.setField(i, featureResult.getObject(fieldName));
+                                }
                             }
                         }
                     }
+                    LOG.debug("Found result for joinId: {}, result: {}", joinId, resultRow);
+                    return resultRow;
+                } finally {
+                    load.convertNs = System.nanoTime() - convertStartNs;
                 }
-                LOG.debug("Found result for joinId: {}, result: {}", joinId, resultRow);
-                return resultRow;
             } else {
-                // 如果外部系统没有找到数据，返回 null。Caffeine 会缓存这个 null 结果 (默认配置下)
-                // 这可以防止对不存在的 key 进行重复查询（缓存穿透）
+                // Null and exceptional results are evicted by AsyncCache, as before.
                 LOG.debug("No result found in FeatureStore for joinId: {}", joinId);
                 return null;
             }
         } catch (Exception e) {
-            LOG.error("Error looking up from FeatureStore for joinId: " + joinId, e);
-            // 发生异常时，不缓存结果，并让 CompletableFuture 以异常结束
+            // Errors are logged once by the rate-limited completion callback.
             throw new RuntimeException(e);
         }
     }
 
     private String getJoinId(RowData input) {
-        if (input == null) return null;
+        if (input == null || input.isNullAt(0)) return null;
         if (this.primaryKeyLogicalType instanceof BigIntType) {
             return String.valueOf(input.getLong(0));
         } else if (this.primaryKeyLogicalType instanceof VarCharType || this.primaryKeyLogicalType instanceof CharType) {
@@ -263,26 +301,60 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
 
     @Override
     public void asyncInvoke(RowData input, ResultFuture<RowData> resultFuture) throws Exception {
+        final long invokeStartNs = System.nanoTime();
+        final LookupMetricsLogger requestMetrics = metricsLogger;
         String joinId = getJoinId(input);
         if (joinId == null) {
+            requestMetrics.recordNullKey();
             resultFuture.complete(Collections.emptyList());
             return;
         }
-        CompletableFuture<RowData> future = cache.get(joinId);
-
-        future.whenComplete((resultRow, throwable) -> {
-            if (throwable != null) {
-                // 如果在加载过程中发生异常
-                LOG.error("Failed to lookup data for joinId: " + joinId, throwable);
-                resultFuture.complete(Collections.emptyList());
+        requestMetrics.beginRequest();
+        try {
+            final LookupLoadMetrics[] loadRef = new LookupLoadMetrics[1];
+            CompletableFuture<RowData> future = cache.get(joinId, (key, executor) -> {
+                LookupLoadMetrics load = new LookupLoadMetrics(System.nanoTime());
+                loadRef[0] = load;
+                return CompletableFuture.supplyAsync(() -> lookupFromFeatureStore(key, load), executor);
+            });
+            final long invokeNanos = System.nanoTime() - invokeStartNs;
+            final LookupMetricsLogger.RequestType type;
+            if (loadRef[0] != null) {
+                type = LookupMetricsLogger.RequestType.CACHE_MISS;
+            } else if (!future.isDone()) {
+                type = LookupMetricsLogger.RequestType.IN_FLIGHT_HIT;
+            } else if (future.isCompletedExceptionally() || future.isCancelled() || future.join() == null) {
+                // Caffeine can expose a terminal null/error future shortly before
+                // its eviction callback removes it. This is not a cache hit.
+                type = LookupMetricsLogger.RequestType.EVICTING;
             } else {
-                if (resultRow != null) {
-                    resultFuture.complete(Collections.singletonList(resultRow));
-                } else {
-                    resultFuture.complete(Collections.emptyList());
-                }
+                type = LookupMetricsLogger.RequestType.CACHE_HIT;
             }
-        });
+            future.whenComplete((resultRow, throwable) -> {
+                long completeStartNs = System.nanoTime();
+                try {
+                    if (throwable != null || resultRow == null) {
+                        resultFuture.complete(Collections.emptyList());
+                    } else {
+                        resultFuture.complete(Collections.singletonList(resultRow));
+                    }
+                } finally {
+                    long endNs = System.nanoTime();
+                    LookupMetricsLogger.Status status = throwable != null
+                            ? LookupMetricsLogger.Status.ERROR
+                            : resultRow != null ? LookupMetricsLogger.Status.FOUND
+                            : LookupMetricsLogger.Status.NOT_FOUND;
+                    requestMetrics.completeRequest(type, status, loadRef[0], invokeNanos,
+                            endNs - completeStartNs, endNs - invokeStartNs, joinId, throwable);
+                }
+            });
+        } catch (RuntimeException | Error e) {
+            long elapsedNanos = System.nanoTime() - invokeStartNs;
+            requestMetrics.completeRequest(LookupMetricsLogger.RequestType.UNKNOWN,
+                    LookupMetricsLogger.Status.ERROR, null, elapsedNanos, 0L,
+                    elapsedNanos, joinId, e);
+            throw e;
+        }
     }
 
     @Override
