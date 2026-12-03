@@ -34,9 +34,14 @@ public class FeatureStoreDynamicTableSource implements LookupTableSource {
 
     private Long cacheTime = 1800L;
 
+    private int lookupThreadPoolSize = FeatureStoreAsyncLookupFunction.DEFAULT_LOOKUP_THREAD_POOL_SIZE;
+
     private TableSchema tableSchema;
 
-    public FeatureStoreDynamicTableSource(String regionId, String accessId, String accessKey, String project, String featureView, String username, String password, String host, boolean usePublicAddress, boolean usePrivateLink, Long cacheSize, Long cacheTime, TableSchema schema)  {
+    public FeatureStoreDynamicTableSource(String regionId, String accessId, String accessKey, String project, String featureView, String username, String password, String host, boolean usePublicAddress, boolean usePrivateLink, Long cacheSize, Long cacheTime, int lookupThreadPoolSize, TableSchema schema)  {
+        if (lookupThreadPoolSize <= 0) {
+            throw new IllegalArgumentException("lookupThreadPoolSize must be positive, got: " + lookupThreadPoolSize);
+        }
         this.regionId = regionId;
         this.accessId = accessId;
         this.accessKey = accessKey;
@@ -49,6 +54,7 @@ public class FeatureStoreDynamicTableSource implements LookupTableSource {
         this.usePrivateLink = usePrivateLink;
         this.cacheSize = cacheSize;
         this.cacheTime = cacheTime;
+        this.lookupThreadPoolSize = lookupThreadPoolSize;
         this.tableSchema = schema;
 
     }
@@ -57,7 +63,7 @@ public class FeatureStoreDynamicTableSource implements LookupTableSource {
     @Override
     public DynamicTableSource copy() {
         return new FeatureStoreDynamicTableSource(this.regionId, this.accessId, this.accessKey, this.project, this.featureViewName, this.username,
-                this.password, this.host, this.usePublicAddress, this.usePrivateLink, this.cacheSize, this.cacheTime, tableSchema);
+                this.password, this.host, this.usePublicAddress, this.usePrivateLink, this.cacheSize, this.cacheTime, this.lookupThreadPoolSize, tableSchema);
     }
 
     @Override
@@ -68,7 +74,7 @@ public class FeatureStoreDynamicTableSource implements LookupTableSource {
     @Override
     public LookupRuntimeProvider getLookupRuntimeProvider(LookupContext lookupContext) {
         FeatureStoreAsyncLookupFunction asyncLookupFunction= new FeatureStoreAsyncLookupFunction(this.regionId, this.accessId, this.accessKey, this.project,
-                this.featureViewName, this.username, this.password, this.host, this.usePublicAddress, this.usePrivateLink, this.cacheSize, this.cacheTime, this.tableSchema);
+                this.featureViewName, this.username, this.password, this.host, this.usePublicAddress, this.usePrivateLink, this.cacheSize, this.cacheTime, this.lookupThreadPoolSize, this.tableSchema);
         AsyncTableFunction<RowData> asyncTableFunction = new  AsyncLookupFunctionWrapper(asyncLookupFunction);
         return AsyncTableFunctionProvider.of(asyncTableFunction);
     }

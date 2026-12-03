@@ -17,11 +17,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
@@ -184,6 +187,56 @@ public class FeatureStoreAsyncLookupFunctionMetricsTest {
         assertEquals("callback delivery failed", fixture.sink.errors.get(0).throwable.getMessage());
     }
 
+    @Test
+    public void testLookupUsesBoundedDaemonThreadPoolAndShutsDownOnClose() throws Exception {
+        TestFixture fixture = new TestFixture(2);
+        fixture.function.loaderEntered = new CountDownLatch(2);
+        fixture.function.allowLoad = new CountDownLatch(1);
+
+        List<ResultFutureRecorder> recorders = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            ResultFutureRecorder recorder = new ResultFutureRecorder();
+            recorders.add(recorder);
+            fixture.function.asyncInvoke(input("k" + i), recorder);
+        }
+
+        assertTrue("Pool threads did not start", fixture.function.loaderEntered.await(5, TimeUnit.SECONDS));
+        // Brief pause to confirm queued tasks do not spawn extra threads beyond pool size.
+        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
+        assertEquals(2, fixture.function.activeLoads.get());
+        assertEquals(2, fixture.function.maxActiveLoads.get());
+
+        fixture.function.allowLoad.countDown();
+        for (ResultFutureRecorder recorder : recorders) {
+            assertEquals(1, recorder.result.get(5, TimeUnit.SECONDS).size());
+        }
+        assertTrue("Metric callbacks did not complete", fixture.logger.awaitCompletions(6, 5));
+
+        assertEquals(2, fixture.function.maxActiveLoads.get());
+        assertTrue("Expected daemon worker threads", fixture.function.allDaemonThreads.get());
+        assertTrue("Expected at most 2 pooled threads, got: " + fixture.function.threadNames,
+                fixture.function.threadNames.size() <= 2);
+        for (String name : fixture.function.threadNames) {
+            assertTrue("Unexpected thread name: " + name,
+                    name.startsWith("featurestore-lookup-test_fv-subtask--1-"));
+        }
+
+        fixture.function.close();
+        assertTrue("Lookup executor should shut down on close", fixture.function.lookupExecutor.isShutdown());
+    }
+
+    @Test
+    public void testNonPositiveLookupThreadPoolSizeRejected() {
+        for (int invalid : new int[]{0, -1}) {
+            try {
+                new TestLookupFunction(null, invalid);
+                fail("Expected IllegalArgumentException for lookupThreadPoolSize=" + invalid);
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage().contains("lookupThreadPoolSize"));
+            }
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static AsyncCache<String, RowData> failingCache(IllegalStateException failure) {
         return (AsyncCache<String, RowData>) Proxy.newProxyInstance(
@@ -204,9 +257,14 @@ public class FeatureStoreAsyncLookupFunctionMetricsTest {
         private final AtomicLong now = new AtomicLong();
         private final RecordingLogSink sink = new RecordingLogSink();
         private final RecordingMetricsLogger logger = new RecordingMetricsLogger(now, sink);
-        private final TestLookupFunction function = new TestLookupFunction(logger);
+        private final TestLookupFunction function;
 
         private TestFixture() throws Exception {
+            this(FeatureStoreAsyncLookupFunction.DEFAULT_LOOKUP_THREAD_POOL_SIZE);
+        }
+
+        private TestFixture(int lookupThreadPoolSize) throws Exception {
+            this.function = new TestLookupFunction(logger, lookupThreadPoolSize);
             function.open(new org.apache.flink.configuration.Configuration());
         }
 
@@ -233,12 +291,16 @@ public class FeatureStoreAsyncLookupFunctionMetricsTest {
     private static final class TestLookupFunction extends FeatureStoreAsyncLookupFunction {
         private final LookupMetricsLogger logger;
         private final AtomicInteger loads = new AtomicInteger();
+        private final AtomicInteger activeLoads = new AtomicInteger();
+        private final AtomicInteger maxActiveLoads = new AtomicInteger();
+        private final AtomicBoolean allDaemonThreads = new AtomicBoolean(true);
+        private final Set<String> threadNames = Collections.synchronizedSet(new HashSet<>());
         private volatile CountDownLatch loaderEntered;
         private volatile CountDownLatch allowLoad;
 
-        private TestLookupFunction(LookupMetricsLogger logger) {
+        private TestLookupFunction(LookupMetricsLogger logger, int lookupThreadPoolSize) {
             super("cn-hangzhou", "ak", "sk", "test_project", "test_fv",
-                    "user", "pass", null, false, false, 1000L, 60L,
+                    "user", "pass", null, false, false, 1000L, 60L, lookupThreadPoolSize,
                     TableSchema.builder()
                             .field("user_id", DataTypes.STRING().notNull())
                             .field("score", DataTypes.INT())
@@ -254,22 +316,33 @@ public class FeatureStoreAsyncLookupFunctionMetricsTest {
 
         @Override
         FeatureResult getOnlineFeatures(String joinId) throws Exception {
-            loads.incrementAndGet();
-            if (loaderEntered != null) {
-                loaderEntered.countDown();
+            Thread current = Thread.currentThread();
+            threadNames.add(current.getName());
+            if (!current.isDaemon()) {
+                allDaemonThreads.set(false);
             }
-            if (allowLoad != null && !allowLoad.await(5, TimeUnit.SECONDS)) {
-                throw new IllegalStateException("Timed out waiting to finish test load");
+            int active = activeLoads.incrementAndGet();
+            maxActiveLoads.accumulateAndGet(active, Math::max);
+            try {
+                loads.incrementAndGet();
+                if (loaderEntered != null) {
+                    loaderEntered.countDown();
+                }
+                if (allowLoad != null && !allowLoad.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to finish test load");
+                }
+                if (joinId.equals("error")) {
+                    throw new IllegalStateException("FeatureStore unavailable");
+                }
+                Map<String, Object> row = new HashMap<>();
+                if (!joinId.equals("missing")) {
+                    row.put("user_id", joinId);
+                    row.put("score", 7);
+                }
+                return new TestFeatureResult(row);
+            } finally {
+                activeLoads.decrementAndGet();
             }
-            if (joinId.equals("error")) {
-                throw new IllegalStateException("FeatureStore unavailable");
-            }
-            Map<String, Object> row = new HashMap<>();
-            if (!joinId.equals("missing")) {
-                row.put("user_id", joinId);
-                row.put("score", 7);
-            }
-            return new TestFeatureResult(row);
         }
 
         @Override

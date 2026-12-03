@@ -37,10 +37,16 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, RowData>   implements ResultTypeQueryable<RowData> {
     private static final Logger LOG = LoggerFactory.getLogger(FeatureStoreAsyncLookupFunction.class);
+    public static final int DEFAULT_LOOKUP_THREAD_POOL_SIZE = 16;
     private String regionId;
 
     private String accessId;
@@ -64,10 +70,13 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
     private Long cacheSize;
 
     private Long cacheTime;
+
+    private int lookupThreadPoolSize;
     private transient FeatureStoreClient featureStoreClient;
 
     private transient FeatureView featureView;
     transient AsyncCache<String, RowData> cache; // Package-private for cache failure tests.
+    transient ExecutorService lookupExecutor; // Package-private for lifecycle tests.
     private transient LookupMetricsLogger metricsLogger;
 
     protected InternalTypeInfo rowTypeInfo;
@@ -78,7 +87,10 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
 
     private List<LogicalType> fieldTypes;
     private String primaryKeyColumn;
-    public FeatureStoreAsyncLookupFunction(String regionId, String accessId, String accessKey, String project, String featureViewName, String username, String password, String host, boolean usePublicAddress, boolean usePrivateLink, Long cacheSize, Long cacheTime, TableSchema tableSchema) {
+    public FeatureStoreAsyncLookupFunction(String regionId, String accessId, String accessKey, String project, String featureViewName, String username, String password, String host, boolean usePublicAddress, boolean usePrivateLink, Long cacheSize, Long cacheTime, int lookupThreadPoolSize, TableSchema tableSchema) {
+        if (lookupThreadPoolSize <= 0) {
+            throw new IllegalArgumentException("lookupThreadPoolSize must be positive, got: " + lookupThreadPoolSize);
+        }
         this.regionId = regionId;
         this.accessId = accessId;
         this.accessKey = accessKey;
@@ -91,6 +103,7 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
         this.usePrivateLink = usePrivateLink;
         this.cacheSize = cacheSize;
         this.cacheTime = cacheTime;
+        this.lookupThreadPoolSize = lookupThreadPoolSize;
         this.fieldNames = Arrays.asList(tableSchema.getFieldNames());
         if (tableSchema.getPrimaryKey().isPresent()) {
             List<String> primaryKeyColumns = tableSchema.getPrimaryKey().get().getColumns();
@@ -156,10 +169,29 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
             subtask = -1;
         }
         this.metricsLogger = createMetricsLogger(subtask);
+        this.lookupExecutor = createLookupExecutor(subtask);
         this.cache = Caffeine.newBuilder()
                 .maximumSize(cacheSize)
                 .expireAfterWrite(cacheTime, TimeUnit.SECONDS)
+                .executor(Runnable::run)
                 .buildAsync();
+    }
+
+    ExecutorService createLookupExecutor(int subtask) {
+        final AtomicInteger threadSeq = new AtomicInteger(1);
+        final String prefix = "featurestore-lookup-" + featureViewName + "-subtask-" + subtask + "-";
+        ThreadFactory threadFactory = runnable -> {
+            Thread thread = new Thread(runnable, prefix + threadSeq.getAndIncrement());
+            thread.setDaemon(true);
+            return thread;
+        };
+        return new ThreadPoolExecutor(
+                lookupThreadPoolSize,
+                lookupThreadPoolSize,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(),
+                threadFactory);
     }
 
     LookupMetricsLogger createMetricsLogger(int subtask) {
@@ -169,11 +201,17 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
     @Override
     public void close() throws Exception {
         try {
-            if (metricsLogger != null) {
-                metricsLogger.shutdown();
+            if (lookupExecutor != null) {
+                lookupExecutor.shutdownNow();
             }
         } finally {
-            super.close();
+            try {
+                if (metricsLogger != null) {
+                    metricsLogger.shutdown();
+                }
+            } finally {
+                super.close();
+            }
         }
     }
     FeatureResult getOnlineFeatures(String joinId) throws Exception {
@@ -312,10 +350,10 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
         requestMetrics.beginRequest();
         try {
             final LookupLoadMetrics[] loadRef = new LookupLoadMetrics[1];
-            CompletableFuture<RowData> future = cache.get(joinId, (key, executor) -> {
+            CompletableFuture<RowData> future = cache.get(joinId, (key, ignoredExecutor) -> {
                 LookupLoadMetrics load = new LookupLoadMetrics(System.nanoTime());
                 loadRef[0] = load;
-                return CompletableFuture.supplyAsync(() -> lookupFromFeatureStore(key, load), executor);
+                return CompletableFuture.supplyAsync(() -> lookupFromFeatureStore(key, load), lookupExecutor);
             });
             final long invokeNanos = System.nanoTime() - invokeStartNs;
             final LookupMetricsLogger.RequestType type;

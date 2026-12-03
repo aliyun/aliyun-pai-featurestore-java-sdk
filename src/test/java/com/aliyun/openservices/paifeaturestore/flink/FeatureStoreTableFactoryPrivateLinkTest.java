@@ -37,6 +37,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Unit tests for the Flink connector use_private_link option propagation.
@@ -118,6 +119,42 @@ public class FeatureStoreTableFactoryPrivateLinkTest {
         assertFalse(getBooleanField(deserializedSink, "usePublicAddress"));
     }
 
+    @Test
+    public void testLookupThreadPoolSizeDefaultPropagationAndValidation() throws Exception {
+        FeatureStoreTableFactory factory = new FeatureStoreTableFactory();
+        assertTrue(factory.optionalOptions().contains(FeatureStoreTableFactory.LOOKUP_THREAD_POOL_SIZE));
+        assertEquals("lookupThreadPoolSize", FeatureStoreTableFactory.LOOKUP_THREAD_POOL_SIZE.key());
+        assertEquals(Integer.valueOf(16), FeatureStoreTableFactory.LOOKUP_THREAD_POOL_SIZE.defaultValue());
+
+        FeatureStoreDynamicTableSource defaultSource =
+                (FeatureStoreDynamicTableSource) factory.createDynamicTableSource(buildContext(Collections.emptyMap()));
+        assertEquals(16, getIntField(defaultSource, "lookupThreadPoolSize"));
+        assertEquals(16, getIntField(defaultSource.copy(), "lookupThreadPoolSize"));
+        FeatureStoreAsyncLookupFunction defaultLookup = extractLookupFunction(defaultSource);
+        assertEquals(16, getIntField(defaultLookup, "lookupThreadPoolSize"));
+        assertEquals(16, getIntField(roundTripSerialize(defaultLookup), "lookupThreadPoolSize"));
+
+        Map<String, String> custom = new HashMap<>();
+        custom.put("lookupThreadPoolSize", "32");
+        FeatureStoreDynamicTableSource customSource =
+                (FeatureStoreDynamicTableSource) factory.createDynamicTableSource(buildContext(custom));
+        assertEquals(32, getIntField(customSource, "lookupThreadPoolSize"));
+        FeatureStoreDynamicTableSource copiedCustom = (FeatureStoreDynamicTableSource) customSource.copy();
+        assertEquals(32, getIntField(copiedCustom, "lookupThreadPoolSize"));
+        FeatureStoreAsyncLookupFunction customLookup = extractLookupFunction(copiedCustom);
+        assertEquals(32, getIntField(customLookup, "lookupThreadPoolSize"));
+        assertEquals(32, getIntField(roundTripSerialize(customLookup), "lookupThreadPoolSize"));
+
+        Map<String, String> invalid = new HashMap<>();
+        invalid.put("lookupThreadPoolSize", "0");
+        try {
+            factory.createDynamicTableSource(buildContext(invalid));
+            fail("Expected IllegalArgumentException for lookupThreadPoolSize=0");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("lookupThreadPoolSize"));
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static FeatureStoreAsyncLookupFunction extractLookupFunction(
             FeatureStoreDynamicTableSource source) throws Exception {
@@ -190,5 +227,11 @@ public class FeatureStoreTableFactoryPrivateLinkTest {
         Field field = target.getClass().getDeclaredField(fieldName);
         field.setAccessible(true);
         return field.getBoolean(target);
+    }
+
+    private static int getIntField(Object target, String fieldName) throws Exception {
+        Field field = target.getClass().getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return field.getInt(target);
     }
 }
