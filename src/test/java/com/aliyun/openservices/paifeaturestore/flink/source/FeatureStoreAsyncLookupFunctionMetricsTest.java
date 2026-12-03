@@ -226,6 +226,44 @@ public class FeatureStoreAsyncLookupFunctionMetricsTest {
     }
 
     @Test
+    public void testCloseWithFullPoolAndQueuedTasksDrainsGracefully() throws Exception {
+        TestFixture fixture = new TestFixture(2);
+        fixture.function.loaderEntered = new CountDownLatch(2);
+        fixture.function.allowLoad = new CountDownLatch(1);
+
+        List<ResultFutureRecorder> recorders = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            ResultFutureRecorder recorder = new ResultFutureRecorder();
+            recorders.add(recorder);
+            fixture.function.asyncInvoke(input("q" + i), recorder);
+        }
+
+        assertTrue("Pool threads did not fill", fixture.function.loaderEntered.await(5, TimeUnit.SECONDS));
+        assertEquals(2, fixture.function.activeLoads.get());
+
+        // Close while both pool threads are busy and 3 tasks are still queued.
+        fixture.function.close();
+        assertTrue("Lookup executor should be shut down", fixture.function.lookupExecutor.isShutdown());
+        assertEquals(1, fixture.sink.infos.size());
+        assertTrue(fixture.sink.infos.get(0), fixture.sink.infos.get(0).contains("inFlight(cur/max)=5/5"));
+
+        // Release in-flight loads; queued tasks must still complete cleanly and drain inFlight to 0.
+        fixture.function.allowLoad.countDown();
+        for (ResultFutureRecorder recorder : recorders) {
+            assertEquals(1, recorder.result.get(5, TimeUnit.SECONDS).size());
+        }
+        assertTrue("All in-flight and queued callbacks must complete", fixture.logger.awaitCompletions(5, 5));
+        assertTrue("Lookup executor should terminate after draining queued tasks",
+                fixture.function.lookupExecutor.awaitTermination(5, TimeUnit.SECONDS));
+
+        assertEquals(2, fixture.sink.infos.size());
+        String finalSummary = fixture.sink.infos.get(1);
+        assertTrue(finalSummary, finalSummary.contains(" total=5 "));
+        assertTrue(finalSummary, finalSummary.contains(" found=5 "));
+        assertTrue(finalSummary, finalSummary.contains(" inFlight(cur/max)=0/5 "));
+    }
+
+    @Test
     public void testNonPositiveLookupThreadPoolSizeRejected() {
         for (int invalid : new int[]{0, -1}) {
             try {

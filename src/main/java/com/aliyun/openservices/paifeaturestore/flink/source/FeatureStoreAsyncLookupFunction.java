@@ -202,7 +202,7 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
     public void close() throws Exception {
         try {
             if (lookupExecutor != null) {
-                lookupExecutor.shutdownNow();
+                lookupExecutor.shutdown();
             }
         } finally {
             try {
