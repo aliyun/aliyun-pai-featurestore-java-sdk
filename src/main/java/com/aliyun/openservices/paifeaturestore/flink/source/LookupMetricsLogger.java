@@ -117,8 +117,8 @@ class LookupMetricsLogger {
             long nowMs = clock.getAsLong();
             // Decrement with the window update so close cannot exclude a request
             // whose begin has already been counted while its completion is in progress.
-            currentInFlight = inFlight.decrementAndGet();
             completed = rotateWindowIfDue(nowMs);
+            currentInFlight = inFlight.decrementAndGet();
             window.total++;
             switch (type) {
                 case CACHE_HIT:

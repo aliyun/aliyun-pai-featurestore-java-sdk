@@ -161,7 +161,7 @@ public class FeatureStoreAsyncLookupFunctionMetricsTest {
     }
 
     @Test
-    public void testCompleteCallbackFailureStillDecrementsInFlight() throws Exception {
+    public void testCompleteCallbackFailureRecordsErrorAndDecrementsInFlight() throws Exception {
         TestFixture fixture = new TestFixture();
         fixture.function.asyncInvoke(input("42"), new ResultFuture<RowData>() {
             @Override
@@ -176,8 +176,12 @@ public class FeatureStoreAsyncLookupFunctionMetricsTest {
         });
         assertTrue("Metric callback did not complete", fixture.logger.awaitCompletions(1, 5));
         fixture.function.close();
-        assertTrue(fixture.sink.singleSummary(),
-                fixture.sink.singleSummary().contains("inFlight(cur/max)=0/1"));
+        String summary = fixture.sink.singleSummary();
+        assertTrue(summary, summary.contains("inFlight(cur/max)=0/1"));
+        assertTrue(summary, summary.contains(" err=1 "));
+        assertTrue(summary, summary.contains(" found=0 "));
+        assertEquals(1, fixture.sink.errors.size());
+        assertEquals("callback delivery failed", fixture.sink.errors.get(0).throwable.getMessage());
     }
 
     @SuppressWarnings("unchecked")

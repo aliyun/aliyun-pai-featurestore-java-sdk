@@ -332,20 +332,25 @@ public class FeatureStoreAsyncLookupFunction extends RichAsyncFunction<RowData, 
             }
             future.whenComplete((resultRow, throwable) -> {
                 long completeStartNs = System.nanoTime();
+                Throwable deliveryError = null;
                 try {
                     if (throwable != null || resultRow == null) {
                         resultFuture.complete(Collections.emptyList());
                     } else {
                         resultFuture.complete(Collections.singletonList(resultRow));
                     }
+                } catch (RuntimeException | Error e) {
+                    deliveryError = e;
+                    throw e;
                 } finally {
                     long endNs = System.nanoTime();
-                    LookupMetricsLogger.Status status = throwable != null
+                    Throwable error = throwable != null ? throwable : deliveryError;
+                    LookupMetricsLogger.Status status = error != null
                             ? LookupMetricsLogger.Status.ERROR
                             : resultRow != null ? LookupMetricsLogger.Status.FOUND
                             : LookupMetricsLogger.Status.NOT_FOUND;
                     requestMetrics.completeRequest(type, status, loadRef[0], invokeNanos,
-                            endNs - completeStartNs, endNs - invokeStartNs, joinId, throwable);
+                            endNs - completeStartNs, endNs - invokeStartNs, joinId, error);
                 }
             });
         } catch (RuntimeException | Error e) {

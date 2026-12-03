@@ -187,6 +187,23 @@ public class LookupMetricsLoggerTest {
     }
 
     @Test
+    public void testCrossWindowCompletionKeepsInFlightMaximum() {
+        TestFixture fixture = new TestFixture();
+        fixture.logger.beginRequest();
+        fixture.now.set(60_000L);
+        fixture.logger.completeRequest(LookupMetricsLogger.RequestType.CACHE_MISS,
+                LookupMetricsLogger.Status.FOUND, null, 0, 0, 1_000_000L, "42", null);
+        fixture.logger.flush();
+
+        assertEquals(2, fixture.sink.infos.size());
+        String previousWindow = fixture.sink.infos.get(0);
+        String currentWindow = fixture.sink.infos.get(1);
+        assertTrue(previousWindow, previousWindow.contains("inFlight(cur/max)=1/1"));
+        assertTrue(currentWindow, currentWindow.contains(" total=1 "));
+        assertTrue(currentWindow, currentWindow.contains("inFlight(cur/max)=0/1"));
+    }
+
+    @Test
     public void testShutdownWithLateCompletionWritesBothWindows() {
         TestFixture fixture = new TestFixture();
         fixture.logger.beginRequest();
