@@ -1,6 +1,7 @@
 package com.aliyun.openservices.paifeaturestore.flink.factory;
 
 import com.aliyun.openservices.paifeaturestore.flink.sink.FeatureStoreDynamicTableSink;
+import com.aliyun.openservices.paifeaturestore.flink.source.FeatureStoreAsyncLookupFunction;
 import com.aliyun.openservices.paifeaturestore.flink.source.FeatureStoreDynamicTableSource;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ConfigOptions;
@@ -59,6 +60,9 @@ public class FeatureStoreTableFactory implements DynamicTableSinkFactory, Dynami
     public static final ConfigOption<Long> CACHE_TIME_IN_SECOND = ConfigOptions.key("cacheTime") // seconds, default 1800s
             .longType()
             .defaultValue(1800L);
+    public static final ConfigOption<Integer> LOOKUP_THREAD_POOL_SIZE = ConfigOptions.key("lookupThreadPoolSize")
+            .intType()
+            .defaultValue(FeatureStoreAsyncLookupFunction.DEFAULT_LOOKUP_THREAD_POOL_SIZE);
     public static final String IDENTIFIER = "featurestore";
     @Override
     public DynamicTableSink createDynamicTableSink(Context context) {
@@ -116,6 +120,7 @@ public class FeatureStoreTableFactory implements DynamicTableSinkFactory, Dynami
         options.add(INSERT_MODE);
         options.add(CACHE_SIZE);
         options.add(CACHE_TIME_IN_SECOND);
+        options.add(LOOKUP_THREAD_POOL_SIZE);
         return options;
     }
 
@@ -134,6 +139,10 @@ public class FeatureStoreTableFactory implements DynamicTableSinkFactory, Dynami
         final String password = options.get(PASSWORD);
         final Long cacheSize = options.get(CACHE_SIZE);
         final Long cacheTime = options.get(CACHE_TIME_IN_SECOND);
+        final int lookupThreadPoolSize = options.get(LOOKUP_THREAD_POOL_SIZE);
+        if (lookupThreadPoolSize <= 0) {
+            throw new IllegalArgumentException("lookupThreadPoolSize must be positive, got: " + lookupThreadPoolSize);
+        }
         boolean usePublicAddress = false;
         if (options.getOptional(USEPUBLICADDRESS).isPresent()) {
             usePublicAddress = options.get(USEPUBLICADDRESS);
@@ -146,6 +155,6 @@ public class FeatureStoreTableFactory implements DynamicTableSinkFactory, Dynami
 
         TableSchema schema =
                 TableSchemaUtils.getPhysicalSchema(context.getCatalogTable().getSchema());
-        return new FeatureStoreDynamicTableSource(regionId, accessId, accessKey, project, featureView, username, password, host, usePublicAddress, usePrivateLink, cacheSize, cacheTime, schema);
+        return new FeatureStoreDynamicTableSource(regionId, accessId, accessKey, project, featureView, username, password, host, usePublicAddress, usePrivateLink, cacheSize, cacheTime, lookupThreadPoolSize, schema);
     }
 }
