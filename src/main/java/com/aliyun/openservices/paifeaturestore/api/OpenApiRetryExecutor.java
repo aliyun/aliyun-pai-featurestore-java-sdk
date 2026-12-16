@@ -170,8 +170,13 @@ final class OpenApiRetryExecutor {
                 if (code == 429 || code == 408 || (code >= 500 && code < 600)) {
                     return true;
                 }
+                return isRetryableErrorCode(extractRawErrorCode((Throwable) teaException));
             }
-            return isRetryableErrorCode(extractRawErrorCode((Throwable) teaException));
+            if (isRetryableErrorCode(extractRawErrorCode((Throwable) teaException))) {
+                return true;
+            }
+            // statusCode == null: may be a pure exception wrapper such as
+            // new TeaException(message, cause) carrying a transport exception; fall through.
         }
         if (t instanceof TeaUtilException) {
             if (isGatewayNonJsonErrorPage(t.getMessage())) {
