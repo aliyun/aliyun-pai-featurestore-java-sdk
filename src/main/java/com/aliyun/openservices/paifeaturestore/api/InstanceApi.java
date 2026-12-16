@@ -26,7 +26,8 @@ public class InstanceApi {
         ListInstancesRequest request = new ListInstancesRequest();
         request.setStatus("Running");
 
-        ListInstancesResponse response = apiClient.getClient().listInstances(request);
+        ListInstancesResponse response = apiClient.executeWithRetry("listInstances",
+                () -> apiClient.getClient().listInstances(request));
 
         if (response.getBody().getInstances().size() == 0) {
             throw new RuntimeException("not found PAI-FeatureStore running instance");

@@ -44,8 +44,9 @@ public class FeatureViewApi {
         request.setSortBy("GmtCreateTime");
         request.setOrder("ASC");
 
-        com.aliyun.paifeaturestore20230621.models.ListFeatureViewsResponse response = this.apiClient.getClient().listFeatureViews(
-                this.apiClient.getInstanceId(), request);
+        com.aliyun.paifeaturestore20230621.models.ListFeatureViewsResponse response = this.apiClient.executeWithRetry(
+                "listFeatureViews",
+                () -> this.apiClient.getClient().listFeatureViews(this.apiClient.getInstanceId(), request));
 
         List<FeatureView> featureViewList = new ArrayList<>();
 
@@ -72,8 +73,9 @@ public class FeatureViewApi {
         request.setPageSize(pageSize);
         request.setPageNumber(pageNumber);
 
-        com.aliyun.paifeaturestore20230621.models.ListFeatureViewsResponse response = this.apiClient.getClient().listFeatureViews(
-                this.apiClient.getInstanceId(), request);
+        com.aliyun.paifeaturestore20230621.models.ListFeatureViewsResponse response = this.apiClient.executeWithRetry(
+                "listFeatureViewsByName",
+                () -> this.apiClient.getClient().listFeatureViews(this.apiClient.getInstanceId(), request));
 
         List<FeatureView> featureViewList = new ArrayList<>();
 
@@ -103,7 +105,8 @@ public class FeatureViewApi {
      * @Param featureViewId(@code String)
      * @return FeatureView*/
     public FeatureView getFeatureViewById(String featureViewId) throws Exception {
-        GetFeatureViewResponse response = this.apiClient.getClient().getFeatureView(this.apiClient.getInstanceId(), featureViewId);
+        GetFeatureViewResponse response = this.apiClient.executeWithRetry("getFeatureView",
+                () -> this.apiClient.getClient().getFeatureView(this.apiClient.getInstanceId(), featureViewId));
         FeatureView featureView = new FeatureView();
         featureView.setFeatureViewId(Long.valueOf(featureViewId));
         featureView.setProjectId(Long.valueOf(response.getBody().getProjectId()));

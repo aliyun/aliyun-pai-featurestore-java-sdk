@@ -35,8 +35,9 @@ public class FeatureEntityApi {
         request.setPageNumber(pageNumber);
         request.setPageSize(pageSize);
 
-        com.aliyun.paifeaturestore20230621.models.ListFeatureEntitiesResponse response = this.apiClient.getClient().listFeatureEntities(
-                this.apiClient.getInstanceId(), request);
+        com.aliyun.paifeaturestore20230621.models.ListFeatureEntitiesResponse response = this.apiClient.executeWithRetry(
+                "listFeatureEntities",
+                () -> this.apiClient.getClient().listFeatureEntities(this.apiClient.getInstanceId(), request));
 
         List<FeatureEntity> featureEntityList = new ArrayList<>();
         Integer totalCount = response.getBody() != null ? response.getBody().getTotalCount() : null;

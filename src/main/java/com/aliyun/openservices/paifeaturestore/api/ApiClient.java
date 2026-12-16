@@ -21,9 +21,21 @@ public class ApiClient {
     private  FeatureViewApi featureViewApi;
 
     private  FsModelApi fsModelApi;
+
+    private final OpenApiRetryExecutor retryExecutor;
+
+    interface CheckedSupplier<T> {
+        T get() throws Exception;
+    }
+
     /*  Initialize the construction method  */
     public ApiClient(Configuration configuration) throws Exception {
+        this(configuration, new OpenApiRetryExecutor());
+    }
+
+    ApiClient(Configuration configuration, OpenApiRetryExecutor retryExecutor) throws Exception {
         this.configuration = configuration;
+        this.retryExecutor = retryExecutor;
         this.client = new Client(configuration.getConfig());
 
         this.instanceApi = new InstanceApi(this);
@@ -72,5 +84,9 @@ public class ApiClient {
 
     public Configuration getConfiguration() {
         return configuration;
+    }
+
+    <T> T executeWithRetry(String operation, CheckedSupplier<T> action) throws Exception {
+        return retryExecutor.execute(operation, action);
     }
 }
