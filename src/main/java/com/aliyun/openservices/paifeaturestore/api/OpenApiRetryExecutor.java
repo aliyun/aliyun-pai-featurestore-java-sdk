@@ -28,7 +28,6 @@ final class OpenApiRetryExecutor {
     static final long DEFAULT_INITIAL_BACKOFF_MS = 500L;
     static final long DEFAULT_MAX_BACKOFF_MS = 10_000L;
     private static final int MAX_CAUSE_DEPTH = 10;
-    private static final int MAX_CAUSE_MESSAGE_LENGTH = 200;
 
     private static final Set<String> RETRYABLE_ERROR_CODES = new HashSet<String>(Arrays.asList(
             "flowcontrol",
@@ -312,14 +311,19 @@ final class OpenApiRetryExecutor {
         if (t == null) {
             return "null";
         }
+        // Only log exception types: exception messages may echo raw response bodies
+        // (e.g. TeaUtilException embeds the response text), which could leak sensitive data.
         StringBuilder builder = new StringBuilder(t.getClass().getSimpleName());
-        String message = t.getMessage();
-        if (message != null && !message.isEmpty()) {
-            String singleLine = message.replace('\n', ' ').replace('\r', ' ');
-            if (singleLine.length() > MAX_CAUSE_MESSAGE_LENGTH) {
-                singleLine = singleLine.substring(0, MAX_CAUSE_MESSAGE_LENGTH) + "...";
+        Throwable rootCause = t.getCause();
+        int depth = 0;
+        while (rootCause != null && rootCause != t && depth < MAX_CAUSE_DEPTH) {
+            builder.append("<-").append(rootCause.getClass().getSimpleName());
+            Throwable next = rootCause.getCause();
+            if (next == rootCause) {
+                break;
             }
-            builder.append(": ").append(singleLine);
+            rootCause = next;
+            depth++;
         }
         return builder.toString();
     }
