@@ -34,7 +34,8 @@ public class FsModelApi {
     * @Param modelId(@code String)
     * @return Model*/
     public Model getModelById(String modelId) throws Exception {
-        GetModelFeatureResponse response = this.apiClient.getClient().getModelFeature(this.apiClient.getInstanceId(), modelId);
+        GetModelFeatureResponse response = this.apiClient.executeWithRetry("getModelFeature",
+                () -> this.apiClient.getClient().getModelFeature(this.apiClient.getInstanceId(), modelId));
         Model model = new Model();
         model.setModelId(Long.valueOf(modelId));
         model.setName(response.getBody().getName());
@@ -90,8 +91,9 @@ public class FsModelApi {
         request.setPageSize(pageSize);
         request.setPageNumber(pageNumber);
 
-        com.aliyun.paifeaturestore20230621.models.ListModelFeaturesResponse response = this.apiClient.getClient().listModelFeatures(
-                this.apiClient.getInstanceId(), request);
+        com.aliyun.paifeaturestore20230621.models.ListModelFeaturesResponse response = this.apiClient.executeWithRetry(
+                "listModelFeatures",
+                () -> this.apiClient.getClient().listModelFeatures(this.apiClient.getInstanceId(), request));
 
         List<Model> modelList = new ArrayList<>();
 
@@ -125,8 +127,9 @@ public class FsModelApi {
         request.setPageSize(pageSize);
         request.setPageNumber(pageNumber);
 
-        com.aliyun.paifeaturestore20230621.models.ListModelFeaturesResponse response = this.apiClient.getClient().listModelFeatures(
-                this.apiClient.getInstanceId(), request);
+        com.aliyun.paifeaturestore20230621.models.ListModelFeaturesResponse response = this.apiClient.executeWithRetry(
+                "listModelFeaturesByName",
+                () -> this.apiClient.getClient().listModelFeatures(this.apiClient.getInstanceId(), request));
 
         List<Model> modelList = new ArrayList<>();
 

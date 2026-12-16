@@ -35,7 +35,8 @@ public class DatasourceApi {
         Datasource datasource = new Datasource();
         datasource.setDatasourceId(datasourceId);
 
-        GetDatasourceResponse response = apiClient.getClient().getDatasource(apiClient.getInstanceId(), String.valueOf(datasourceId));
+        GetDatasourceResponse response = apiClient.executeWithRetry("getDatasource",
+                () -> apiClient.getClient().getDatasource(apiClient.getInstanceId(), String.valueOf(datasourceId)));
 
         datasource.setName(response.getBody().name);
 
@@ -92,7 +93,8 @@ public class DatasourceApi {
         ListDatasourcesRequest listDatasourcesRequest = new ListDatasourcesRequest();
         listDatasourcesRequest.setType("FeatureDB");
         listDatasourcesRequest.setWorkspaceId(workspaceId);
-        ListDatasourcesResponse listDatasourcesResponse =  apiClient.getClient().listDatasources(apiClient.getInstanceId(), listDatasourcesRequest);
+        ListDatasourcesResponse listDatasourcesResponse = apiClient.executeWithRetry("listDatasources",
+                () -> apiClient.getClient().listDatasources(apiClient.getInstanceId(), listDatasourcesRequest));
 
         for (ListDatasourcesResponseBody.ListDatasourcesResponseBodyDatasources body : listDatasourcesResponse.getBody().getDatasources()){
             return this.getDatasourceById(Integer.valueOf(body.getDatasourceId()));

@@ -30,7 +30,8 @@ public class FsProjectApi {
     public ListProjectResponse ListProjects() throws Exception {
         ListProjectsRequest request = new ListProjectsRequest();
         request.setName(apiClient.getConfiguration().getProjectName());
-        ListProjectsResponse response = apiClient.getClient().listProjects(apiClient.getInstanceId(), request);
+        ListProjectsResponse response = apiClient.executeWithRetry("listProjects",
+                () -> apiClient.getClient().listProjects(apiClient.getInstanceId(), request));
         List<Project> projects = new ArrayList<>();
         ListProjectResponse listProjectResponse = new ListProjectResponse();
 
