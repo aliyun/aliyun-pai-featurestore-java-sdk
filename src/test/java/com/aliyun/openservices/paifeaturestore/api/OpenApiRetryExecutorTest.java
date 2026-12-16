@@ -459,12 +459,18 @@ public class OpenApiRetryExecutorTest {
         assertTrue(OpenApiRetryExecutor.isRetryable(new SocketTimeoutException("timeout")));
         assertTrue(OpenApiRetryExecutor.isRetryable(new TeaUtilException("504 Gateway Timeout")));
         assertTrue(OpenApiRetryExecutor.isRetryable(
+                new TeaUtilException("Read timed out", new SocketTimeoutException("Read timed out"))));
+        assertTrue(OpenApiRetryExecutor.isRetryable(
+                new TeaUtilException("Connection reset", new IOException("Connection reset"))));
+        assertTrue(OpenApiRetryExecutor.isRetryable(
                 new TeaUnretryableException(new TeaRetryableException(new ConnectException("refused")))));
 
         assertFalse(OpenApiRetryExecutor.isRetryable(teaException(403, "Forbidden.RAM")));
         assertFalse(OpenApiRetryExecutor.isRetryable(teaException(400, "InvalidParameter")));
         assertFalse(OpenApiRetryExecutor.isRetryable(new IllegalArgumentException("bad")));
         assertFalse(OpenApiRetryExecutor.isRetryable(new TeaUtilException("bad json")));
+        assertFalse(OpenApiRetryExecutor.isRetryable(
+                new TeaUtilException("bad json", new IllegalArgumentException("parse"))));
         assertFalse(OpenApiRetryExecutor.isRetryable(null));
     }
 }

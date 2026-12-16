@@ -174,7 +174,11 @@ final class OpenApiRetryExecutor {
             return isRetryableErrorCode(extractRawErrorCode((Throwable) teaException));
         }
         if (t instanceof TeaUtilException) {
-            return isGatewayNonJsonErrorPage(t.getMessage());
+            if (isGatewayNonJsonErrorPage(t.getMessage())) {
+                return true;
+            }
+            // Fall through to inspect the cause chain; two-arg TeaUtilException wraps
+            // underlying transport exceptions (e.g. SocketTimeoutException) as its cause.
         }
         if (t instanceof IOException) {
             return true;
