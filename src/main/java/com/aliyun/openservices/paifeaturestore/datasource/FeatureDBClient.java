@@ -15,6 +15,8 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 
 import javax.net.SocketFactory;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -102,7 +104,7 @@ public class FeatureDBClient {
                 }
             });
 
-            builder.connectionPool(new ConnectionPool(1000, 30, TimeUnit.MINUTES));
+            builder.connectionPool(new ConnectionPool(1000, 600, TimeUnit.SECONDS));
             httpclient = builder.build();
         } catch (Exception e) {
             e.printStackTrace();
@@ -222,26 +224,16 @@ public class FeatureDBClient {
         for (int i = 0; i < retryCount ; i++) {
             try {
                 content = this.doRequest(request);
-                //content = this.doRequestAsync(request).get();
                 break;
-            } catch(HttpException e) {
-                //HttpException e = (HttpException) e1.getCause();
+            } catch (HttpException e) {
                 int statusCode = e.getCode();
-                String errorMessage = String.format("URL: %s, code: %d, error: %s", url, statusCode, e.getMessage());
-                if ( i < retryCount) {
-                    log.debug(errorMessage);
-                } else {
-                    log.error(errorMessage);
-                    throw e;
+                log.debug(String.format("URL: %s, code: %d, error: %s", url, statusCode, e.getMessage()));
+                // Do not amplify throttling or unavailability; preserve HTTP 408 retries.
+                if (statusCode == 503 || (statusCode >= 400 && statusCode < 500 && statusCode != 408)) {
+                    break;
                 }
             } catch (Exception e) {
-                String errorMessage = String.format("URL: %s, error: %s", url, e.getMessage());
-                if (i < retryCount) {
-                    log.debug(errorMessage);
-                } else {
-                    log.error(errorMessage);
-                    throw e;
-                }
+                log.debug(String.format("URL: %s, error: %s", url, e.getMessage()));
             }
         }
         return content;
@@ -296,15 +288,21 @@ public class FeatureDBClient {
 
     }
 
+    private static int readRecordBlockSize(InputStream inputStream) throws IOException {
+        byte[] sizeBytes = new byte[Integer.BYTES];
+        try {
+            new DataInputStream(inputStream).readFully(sizeBytes);
+        } catch (EOFException e) {
+            throw new HttpException(-1, "input stream read error");
+        }
+        return ByteBuffer.wrap(sizeBytes).order(ByteOrder.LITTLE_ENDIAN).getInt();
+    }
+
     public byte[] doRequest(Request request) throws IOException {
         try (Response response  = httpclient.newCall(request).execute()){
             if (response.isSuccessful() && response.body() != null) {
                  try(InputStream inputStream = response.body().byteStream()) {
-                     byte[] sizeByte = new byte[4];
-                     if (inputStream.read(sizeByte) != sizeByte.length) {
-                         throw new HttpException(-1, "input stream read error");
-                     }
-                     int size = ByteBuffer.wrap(sizeByte).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                     int size = readRecordBlockSize(inputStream);
                      byte[] content = new byte[size];
                      int offset = 0;
                      while (offset < size) {
@@ -320,7 +318,15 @@ public class FeatureDBClient {
             } else {
                 int errorCode = response.code();
                 try (InputStream errorStream = response.body().byteStream()) {
-                    String errorMessage = IOUtils.readStreamAsString(errorStream, "UTF-8");
+                    String errorMessage;
+                    try {
+                        errorMessage = IOUtils.readStreamAsString(errorStream, "UTF-8");
+                    } catch (IOException e) {
+                        // Retry decisions must still use the status already received.
+                        HttpException failure = new HttpException(errorCode, "Failed to read error response body");
+                        failure.initCause(e);
+                        throw failure;
+                    }
                     throw new HttpException(errorCode, errorMessage);
                 }
             }
@@ -340,12 +346,7 @@ public class FeatureDBClient {
                 // 处理响应
                 if (response.isSuccessful() && response.body() != null) {
                     try (InputStream inputStream = response.body().byteStream()) {
-                        byte[] sizeByte = new byte[4];
-                        if (inputStream.read(sizeByte) != sizeByte.length) {
-                            future.completeExceptionally(new HttpException(-1, "input stream read error"));
-                            return;
-                        }
-                        int size = ByteBuffer.wrap(sizeByte).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                        int size = readRecordBlockSize(inputStream);
                         byte[] content = new byte[size];
                         int offset = 0;
                         while (offset < size) {
@@ -357,6 +358,8 @@ public class FeatureDBClient {
                             offset += read;
                         }
                         future.complete(content);
+                    } catch (IOException e) {
+                        future.completeExceptionally(e);
                     }
                 } else {
                     int errorCode = response.code();
